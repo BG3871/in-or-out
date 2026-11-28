@@ -99,6 +99,11 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
+    /// Heure de l'horloge des images (même base que leurs horodatages), pour mesurer le délai d'annonce.
+    func maintenant() -> Double {
+        CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()).seconds
+    }
+
     // MARK: - images
     private var derniers: [Double] = []
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {

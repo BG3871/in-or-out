@@ -13,6 +13,18 @@ public enum Verdict: String, Codable, Sendable {
     case douteuse
 }
 
+/// Annonce rapide (avant la fin de la fenêtre de confirmation).
+public enum Anticipation: String, Codable, Sendable {
+    /// Faute nette annoncée en avance, 42 ms après le rebond, parce que la balle était suivie sans trou.
+    case anticipee
+    /// Verdict complet d'une faute déjà annoncée en avance : il confirme la faute (pas de second signal).
+    case confirmee
+    /// Verdict complet d'une faute déjà annoncée en avance, qui ne confirme pas la faute.
+    case corrigee
+    /// Le rebond annoncé en avance n'est pas retenu par l'analyse complète.
+    case annulee
+}
+
 /// Rebond de jeu jugé par rapport à la ligne dans l'axe.
 public struct Appel: Codable, Sendable, Equatable {
     public var t: Double
@@ -26,6 +38,10 @@ public struct Appel: Codable, Sendable, Equatable {
     public var margeCm: Double
     public var extrapoleMs: Double
     public var x: Double, y: Double
+    /// nil pour une annonce normale ; voir `Anticipation`.
+    public var anticipation: Anticipation? = nil
+    /// Délai mesuré entre le rebond et le signal (s), rempli par l'appli en direct.
+    public var latence: Double? = nil
 }
 
 /// Rebond classé (sortie hors ligne, pour comparer avec juge_ligne.py).
@@ -118,6 +134,11 @@ public enum AnalyseHorsLigne {
 /// Juge en direct : reçoit les détections image par image et annonce chaque rebond de jeu
 /// près de la ligne dès que le résultat ne peut plus changer (environ 45 images après le rebond,
 /// soit 0,2 s à 240 i/s). Donne le même résultat que l'analyse hors ligne pour les rebonds de jeu.
+///
+/// Annonce rapide : quand la balle est vue sur chaque image autour du rebond (bonne lumière,
+/// rien ne la cache), une faute nette part dès 10 images après le rebond (42 ms), avec une marge
+/// de sécurité en plus. Le verdict complet arrive ensuite comme d'habitude, marqué `confirmee`
+/// (pas de second signal) ou `corrigee` / `annulee`. Au moindre trou, ou si c'est serré, on attend.
 public final class JugeDirect {
     public var ligne: LigneAxe
     public let reglages: Reglages
@@ -125,6 +146,8 @@ public final class JugeDirect {
     private var enAttente: [(ordre: Int, b: Rebond)] = []   // rebonds trouvés, pas encore dédoublonnés
     private var candidat: Rebond?                          // dernier rebond gardé (peut encore être remplacé)
     private var ordre = 0
+    private var anticipes: [Appel] = []                    // fautes annoncées en avance, pas encore confirmées
+    private var recentes: [Int: [Detection]] = [:]         // toutes les détections des dernières images
 
     public init(ligne: LigneAxe, reglages: Reglages = Reglages()) {
         self.ligne = ligne
@@ -136,10 +159,16 @@ public final class JugeDirect {
     public func image(_ image: Int, temps: Double, detections: [Detection]) -> [Appel] {
         historique.append((image, temps))
         if historique.count > 64 { historique.removeFirst(historique.count - 64) }
+        if reglages.anticipation {
+            recentes[image] = detections
+            if recentes.count > 96 { recentes = recentes.filter { $0.key > image - 64 } }
+        }
         let mortes = suivi.ajouter(image: image, detections: detections)
         for t in mortes { examiner(t, image: image, morte: true) }
         for t in suivi.trajectoiresActives { examiner(t, image: image, morte: false) }
-        return finaliser(horizonImage: image - 32, temps: temps)
+        var out: [Appel] = []
+        if reglages.anticipation { for t in suivi.trajectoiresActives { out += anticiper(t) } }
+        return out + finaliser(horizonImage: image - 32, temps: temps)
     }
 
     /// Fin de séquence (rejeu) : annonce tout ce qui reste.
@@ -147,7 +176,72 @@ public final class JugeDirect {
         for t in suivi.terminer() { examiner(t, image: Int.max / 2, morte: true) }
         var out = finaliser(horizonImage: Int.max / 2, temps: .infinity)
         if let c = candidat { out += annoncer(c); candidat = nil }
+        out += anticipes.map { var a = $0; a.anticipation = .annulee; a.verdict = .douteuse; return a }
+        anticipes = []
         return out
+    }
+
+    // MARK: - annonce rapide
+
+    private func anticiper(_ t: Trajectoire) -> [Appel] {
+        let p = t.points, r = reglages
+        guard p.count >= 8 else { return [] }
+        var out: [Appel] = []
+        while t.prochainAnticipe < p.count - 2 {
+            let k = t.prochainAnticipe
+            if p[p.count - 1].image < p[k].image + r.imagesAnticipation { break }
+            t.prochainAnticipe += 1
+            // déjà examiné par la voie normale : rien à gagner
+            if k < t.prochainExamen { continue }
+            if let a = anticipable(p, k) { out.append(a); anticipes.append(a) }
+        }
+        return out
+    }
+
+    private func anticipable(_ p: [Detection], _ k: Int) -> Appel? {
+        let r = reglages, fk = p[k].image
+        let lo = fk - r.imagesAvantAnticipation, hi = fk + r.imagesAnticipation
+        let fen = p.filter { $0.image >= lo - 3 && $0.image <= hi + 3 }
+        guard let premier = fen.first, premier.image <= lo else { return nil }
+        // Bonne visibilité : sur CHAQUE image autour du rebond, la balle est vue (une tache près de sa
+        // trajectoire), et elle est seule (ni pied, ni raquette, ni autre balle à côté). Une image perdue
+        // par la caméra, une balle cachée ou peu contrastée (lumière moyenne) : on attend le verdict complet.
+        var j = 0
+        for i in lo...hi {
+            while j + 1 < fen.count && fen[j + 1].image <= i { j += 1 }
+            let a = fen[j]
+            guard j + 1 < fen.count || a.image == i else { return nil }
+            let b = a.image == i ? a : fen[j + 1]
+            if b.image - a.image > 3 { return nil }
+            let w = b.image == a.image ? 0 : Double(i - a.image) / Double(b.image - a.image)
+            let x = a.x + w * (b.x - a.x), y = a.y + w * (b.y - a.y)
+            let proches = (recentes[i] ?? []).filter { hypot($0.x - x, $0.y - y) < 60 }
+            if proches.count != 1 { return nil }
+        }
+        // la balle remonte franchement après le rebond
+        guard let apres = fen.last(where: { $0.image <= hi }), p[k].y - apres.y >= 6 else { return nil }
+        guard let b = Rebonds.examiner(p, k) else { return nil }
+        // contact vu, pas extrapolé
+        guard b.ext - b.dt <= 1e-9 else { return nil }
+        guard !Classement.estFrappe(b), Classement.estJeu(b, r) else { return nil }
+        if let pj = b.pixJaunes, pj < r.minPixJaunes { return nil }
+        guard !anticipes.contains(where: { abs($0.t - b.t) < 0.05 }) else { return nil }
+        guard var a = Classement.juger(b, ligne: ligne, reglages: r), a.verdict == .faute, a.confiance == .elevee,
+              a.dehorsCm >= max(a.margeCm, r.litigeCm) + r.margeAnticipationCm else { return nil }
+        a.anticipation = .anticipee
+        return a
+    }
+
+    /// Relie un verdict complet à une faute annoncée en avance.
+    private func relier(_ a: Appel?, rebond t: Double) -> [Appel] {
+        guard let i = anticipes.firstIndex(where: { abs($0.t - t) < 0.05 }) else { return a.map { [$0] } ?? [] }
+        let prevu = anticipes.remove(at: i)
+        guard var a else {
+            var x = prevu; x.anticipation = .annulee; x.verdict = .douteuse
+            return [x]
+        }
+        a.anticipation = a.verdict == .faute ? .confirmee : .corrigee
+        return [a]
     }
 
     private func examiner(_ t: Trajectoire, image: Int, morte: Bool) {
@@ -190,6 +284,14 @@ public final class JugeDirect {
             out += annoncer(c)
             candidat = nil
         }
+        // annonce rapide restée sans verdict complet (rebond finalement écarté) : annulée
+        let h = horizonTemps(horizonImage, temps)
+        anticipes.removeAll { a in
+            let seul = h - a.t >= 0.12 && !(candidat.map { abs($0.t - a.t) < 0.05 } ?? false)
+                && !enAttente.contains { abs($0.b.t - a.t) < 0.05 }
+            if seul { var x = a; x.anticipation = .annulee; x.verdict = .douteuse; out.append(x) }
+            return seul
+        }
         return out
     }
 
@@ -202,9 +304,12 @@ public final class JugeDirect {
     }
 
     private func annoncer(_ b: Rebond) -> [Appel] {
-        guard Classement.estJeu(b, reglages) else { return [] }
-        if let pj = b.pixJaunes, pj < reglages.minPixJaunes { return [] }
-        guard let a = Classement.juger(b, ligne: ligne, reglages: reglages) else { return [] }
-        return [a]
+        relier(appelComplet(b), rebond: b.t)
+    }
+
+    private func appelComplet(_ b: Rebond) -> Appel? {
+        guard Classement.estJeu(b, reglages) else { return nil }
+        if let pj = b.pixJaunes, pj < reglages.minPixJaunes { return nil }
+        return Classement.juger(b, ligne: ligne, reglages: reglages)
     }
 }

@@ -73,6 +73,13 @@ struct VueEntree: View {
             Text("Verdict de l'appli : \(courante.appel.verdict.rawValue)").font(.headline).foregroundStyle(couleur(courante.appel.verdict))
             Text(String(format: "Distance au bord : %.1f cm (± %.1f cm), niveau %@", courante.appel.distanceCm, courante.appel.margeCm,
                         courante.appel.niveau.rawValue))
+            if courante.appel.anticipation == .corrigee || courante.appel.anticipation == .annulee {
+                Text("Annoncée « Faute » en avance, mais le verdict complet ne l'a pas confirmée.").font(.caption).foregroundStyle(.orange)
+            }
+            if let l = courante.appel.latence {
+                Text(String(format: "Signal %.2f s après le rebond%@", l, courante.appel.anticipation == .anticipee ? " (annonce rapide)" : ""))
+                    .font(.caption)
+            }
             if courante.appel.extrapoleMs >= 1 {
                 Text(String(format: "Contact extrapolé sur %.0f ms (balle non vue au contact)", courante.appel.extrapoleMs)).font(.caption)
             }

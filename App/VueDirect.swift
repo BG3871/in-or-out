@@ -120,6 +120,12 @@ struct VueDirect: View {
                     .foregroundStyle(a.verdict == .faute ? .red : (a.verdict == .bonne ? .green : .orange))
                 Text(String(format: "%@ %.1f cm (± %.1f)", a.dehorsCm > 0 ? "dehors de" : "dedans de", abs(a.dehorsCm), a.margeCm))
                     .foregroundStyle(.white)
+                if let l = a.latence {
+                    Text(String(format: "Signal %.2f s après le rebond%@", l, a.anticipation == .anticipee ? " (annonce rapide)" : ""))
+                        .font(.caption).foregroundStyle(.white)
+                } else if a.anticipation == .corrigee || a.anticipation == .annulee {
+                    Text("Annonce rapide non confirmée : à revoir dans le journal").font(.caption).foregroundStyle(.orange)
+                }
             }
             Text("Bonnes \(moteur.compte.bonnes) · Fautes \(moteur.compte.fautes) · Douteuses \(moteur.compte.douteuses)")
                 .font(.footnote).foregroundStyle(.white)
@@ -151,6 +157,9 @@ struct VueDirect: View {
                     Slider(value: $moteur.dureeFlash, in: 0.5...3, step: 0.5)
                     Button("Essai") { moteur.essaiFlash() }.accessibilityHint("Allume la lampe et joue l’annonce « Faute ! »").buttonStyle(.bordered).tint(.white)
                 }
+                Toggle("Annonce rapide si la balle est bien vue", isOn: $moteur.annonceRapide)
+                    .font(.footnote).foregroundStyle(.white).tint(.green)
+                    .accessibilityHint("Les fautes nettes sont annoncées environ 0,15 s plus tôt quand la lumière est bonne")
                 ReglageAnnonce(annonce: moteur.annonce)
                 Button("Calibrer et commencer") { moteur.calibrerEtCommencer() }
                     .buttonStyle(.borderedProminent).controlSize(.large)

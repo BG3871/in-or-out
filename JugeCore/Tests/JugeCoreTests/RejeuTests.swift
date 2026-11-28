@@ -77,7 +77,7 @@ final class RejeuTests: XCTestCase {
             ("IMG_1299", 1209.494, [.bonne]), ("IMG_1299", 1275.603, [.bonne]),
         ]
         for (stem, t, ok) in cas {
-            let a = try appels(stem).filter { abs($0.t - t) < 0.05 }
+            let a = try appels(stem).filter { Self.complet($0) && abs($0.t - t) < 0.05 }
             XCTAssertEqual(a.count, 1, "\(stem) \(t) : appel absent ou en double")
             if let a = a.first { XCTAssertTrue(ok.contains(a.verdict), "\(stem) \(t) : \(a.verdict), attendu \(ok)") }
         }
@@ -86,7 +86,7 @@ final class RejeuTests: XCTestCase {
     /// En direct, on doit annoncer exactement les mêmes rebonds de jeu que l'analyse complète.
     func testJugeDirectIdentiqueAuRejeu() throws {
         for stem in ["IMG_1299", "IMG_1323"] {
-            let direct = try appels(stem)
+            let direct = try appels(stem).filter(Self.complet)
             let horsLigne = classes(try video(stem)).filter { $0.jeu }.compactMap(\.appel)
             XCTAssertEqual(direct.count, horsLigne.count, "\(stem)")
             // seule la durée d'image médiane (donc la marge) peut différer très légèrement :
@@ -125,6 +125,74 @@ final class RejeuTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(a.extrapoleMs, 5)
             XCTAssertLessThanOrEqual(abs(a.distanceCm - r.distanceCm), max(3, a.margeCm))
         }
+    }
+
+    /// Verdict complet (et non l'annonce rapide, ni l'annulation d'une annonce rapide).
+    static func complet(_ a: Appel) -> Bool { a.anticipation != .anticipee && a.anticipation != .annulee }
+
+    /// Annonce rapide en bonne lumière : chaque faute annoncée en avance est confirmée par le
+    /// verdict complet, jamais sur une balle bonne ou douteuse, et elle part en moins de 80 ms.
+    func testAnnonceRapideToujoursConfirmee() throws {
+        var total = 0, fautes = 0
+        for stem in ["IMG_1299", "IMG_1323"] {
+            let (tous, delais) = try direct(stem)
+            let rapides = tous.filter { $0.anticipation == .anticipee }
+            for a in tous where a.anticipation == .corrigee || a.anticipation == .annulee {
+                XCTFail("\(stem) : annonce rapide contredite \(a)")
+            }
+            for a in rapides {
+                let c = tous.filter { $0.anticipation == .confirmee && abs($0.t - a.t) < 0.05 }
+                XCTAssertEqual(c.count, 1, "\(stem) \(a.t) : pas de confirmation")
+                XCTAssertLessThan(delais[a.t]!, 0.08, "\(stem) \(a.t)")
+                if let c = c.first { XCTAssertEqual(c.dehorsCm, a.dehorsCm, accuracy: 0.5) }
+            }
+            total += rapides.count
+            fautes += tous.filter { Self.complet($0) && $0.verdict == .faute }.count
+            let lents = tous.filter { Self.complet($0) && $0.verdict == .faute && $0.anticipation == nil }
+            print("\(stem) : \(rapides.count) fautes sur \(rapides.count + lents.count) annoncées en avance")
+        }
+        XCTAssertGreaterThan(total, fautes / 3, "trop peu d'annonces rapides")
+        // les 4 fautes annotées par Bruno sur IMG_1323 sont annoncées en avance ou normalement, jamais en double
+        let (tous, _) = try direct("IMG_1323")
+        for t in [466.594, 731.779, 833.479, 858.282] {
+            let signaux = tous.filter { abs($0.t - t) < 0.05 && ($0.anticipation == .anticipee || ($0.anticipation == nil && $0.verdict == .faute)) }
+            XCTAssertEqual(signaux.count, 1, "\(t)")
+        }
+    }
+
+    /// Prudence : si la balle n'est pas vue sur chaque image autour du rebond (moins bonne lumière,
+    /// balle cachée), pas d'annonce rapide ; on attend le verdict complet.
+    func testPasDAnnonceRapideAvecUnTrou() throws {
+        let v = try video("IMG_1323")
+        for t in [466.594, 731.779, 833.479, 858.282] {
+            // une image sur trois perdue autour du rebond
+            let f0 = v.dets.min { abs($0.temps - t) < abs($1.temps - t) }!.image
+            let dets = v.dets.filter { abs($0.image - f0) > 20 || $0.image % 3 != 0 }
+            let juge = JugeDirect(ligne: v.ligne)
+            let parImage = Dictionary(grouping: dets, by: \.image)
+            var out: [Appel] = []
+            for fr in parImage.keys.sorted() { out += juge.image(fr, temps: parImage[fr]![0].temps, detections: parImage[fr]!) }
+            out += juge.terminer()
+            XCTAssertFalse(out.contains { abs($0.t - t) < 0.05 && $0.anticipation == .anticipee }, "\(t)")
+        }
+    }
+
+    /// Tous les appels en direct, avec le délai (temps de l'image où l'appel sort − instant du rebond).
+    func direct(_ stem: String) throws -> ([Appel], [Double: Double]) {
+        let v = try video(stem)
+        let juge = JugeDirect(ligne: v.ligne)
+        let parImage = Dictionary(grouping: v.dets, by: \.image)
+        let dir = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!
+        let pts = try String(contentsOf: dir.appendingPathComponent("\(stem)_pts.csv"), encoding: .utf8)
+            .split(separator: "\n").map { Double($0)! }
+        var out: [Appel] = [], delais: [Double: Double] = [:]
+        for (i, t) in pts.enumerated() {
+            for a in juge.image(i, temps: t, detections: parImage[i] ?? []) {
+                out.append(a)
+                if a.anticipation == .anticipee { delais[a.t] = t - a.t }
+            }
+        }
+        return (out + juge.terminer(), delais)
     }
 
     func appels(_ stem: String) throws -> [Appel] {

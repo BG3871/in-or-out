@@ -4,9 +4,11 @@ import AVFoundation
 /// 1. le son personnel (Documents/annonce.caf), enregistré dans l'appli ou importé d'un fichier ;
 /// 2. un son fourni avec l'appli (faute.m4a dans les ressources), s'il existe ;
 /// 3. la voix française de l'iPhone.
-/// Le son est préparé à l'avance pour partir sans délai.
+/// Le son est déjà en mémoire et le moteur audio reste allumé (voir `LecteurRapide`) pour partir sans délai.
 @MainActor
 final class Annonce: ObservableObject {
+    /// Lecture immédiate, appelable depuis la file d'analyse (sans passer par le fil principal).
+    let rapide: LecteurRapide
     private let voix = AVSpeechSynthesizer()
     private var lecteur: AVAudioPlayer?
     private var enregistreur: AVAudioRecorder?
@@ -18,7 +20,8 @@ final class Annonce: ObservableObject {
     }
     private static var urlBrut: URL { FileManager.default.temporaryDirectory.appendingPathComponent("annonce-brut.caf") }
 
-    init() {
+    init(rapide: LecteurRapide = LecteurRapide()) {
+        self.rapide = rapide
         lecture()
         charger()
         // échauffement silencieux du moteur de voix
@@ -31,6 +34,8 @@ final class Annonce: ObservableObject {
     private func lecture() {
         let s = AVAudioSession.sharedInstance()
         try? s.setCategory(.playback, mode: .default, options: [.duckOthers])
+        // petit tampon audio : le son sort ~5 ms après la demande au lieu de ~20 ms
+        try? s.setPreferredIOBufferDuration(0.005)
         try? s.setActive(true)
     }
 
@@ -45,9 +50,11 @@ final class Annonce: ObservableObject {
         }
         lecteur?.volume = 1
         lecteur?.prepareToPlay()
+        rapide.charger(lecteur?.url)
     }
 
     func faute() {
+        if rapide.jouer() { return }
         if let p = lecteur {
             p.currentTime = 0
             p.play()
@@ -72,6 +79,7 @@ final class Annonce: ObservableObject {
             return "Micro refusé : autorise-le dans Réglages > Juge de ligne."
         }
         let s = AVAudioSession.sharedInstance()
+        rapide.charger(nil)
         do {
             try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
             try s.setActive(true)
@@ -150,5 +158,62 @@ final class Annonce: ObservableObject {
         try? FileManager.default.removeItem(at: dest)
         let w = try AVAudioFile(forWriting: dest, settings: fmt.settings)
         try w.write(from: out)
+    }
+}
+
+/// Lecteur à faible latence : le son est décodé en mémoire une fois pour toutes, et le moteur audio
+/// reste allumé (il joue du silence entre deux annonces). Avec AVAudioPlayer, la sortie audio se met
+/// en veille et le premier son après un moment de calme part plus tard.
+final class LecteurRapide: @unchecked Sendable {
+    private let moteur = AVAudioEngine()
+    private let noeud = AVAudioPlayerNode()
+    private let verrou = NSLock()
+    private var tampon: AVAudioPCMBuffer?
+    private var observateur: NSObjectProtocol?
+
+    init() {
+        moteur.attach(noeud)
+        // changement de sortie (enceinte Bluetooth branchée, appel…) : le moteur s'arrête, on le relance
+        observateur = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: moteur,
+                                                             queue: nil) { [weak self] _ in self?.relancer() }
+    }
+
+    /// Charge le son (nil : arrête le moteur, par exemple pendant un enregistrement au micro).
+    @discardableResult
+    func charger(_ url: URL?) -> Bool {
+        verrou.lock(); defer { verrou.unlock() }
+        noeud.stop()
+        moteur.stop()
+        tampon = nil
+        guard let url, let f = try? AVAudioFile(forReading: url), f.length > 0,
+              let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+              (try? f.read(into: b)) != nil else { return false }
+        moteur.disconnectNodeOutput(noeud)
+        moteur.connect(noeud, to: moteur.mainMixerNode, format: b.format)
+        tampon = b
+        return demarrer()
+    }
+
+    private func demarrer() -> Bool {
+        guard tampon != nil else { return false }
+        if !moteur.isRunning {
+            moteur.prepare()
+            do { try moteur.start() } catch { return false }
+        }
+        if !noeud.isPlaying { noeud.play() }
+        return true
+    }
+
+    private func relancer() {
+        verrou.lock(); defer { verrou.unlock() }
+        _ = demarrer()
+    }
+
+    /// Joue l'annonce depuis le début (coupe la précédente). false si aucun son n'est chargé.
+    func jouer() -> Bool {
+        verrou.lock(); defer { verrou.unlock() }
+        guard let b = tampon, demarrer() else { return false }
+        noeud.scheduleBuffer(b, at: nil, options: .interrupts, completionHandler: nil)
+        return true
     }
 }
