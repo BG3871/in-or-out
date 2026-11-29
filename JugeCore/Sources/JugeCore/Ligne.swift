@@ -48,5 +48,13 @@ public struct Reglages: Codable, Sendable {
     public var vitesseJeuPxS = 384.0
     public var maxTrou = 14
     public var minPixJaunes = 12
+    /// Annonce rapide d'une faute nette quand la balle est suivie sans trou (bonne lumière).
+    public var anticipation = true
+    /// Images suivies sans trou après le rebond avant l'annonce rapide (10 images = 42 ms à 240 i/s).
+    public var imagesAnticipation = 10
+    /// Images suivies sans trou juste avant le rebond.
+    public var imagesAvantAnticipation = 8
+    /// Marge de sécurité en plus pour l'annonce rapide (cm) : seules les fautes nettes partent en avance.
+    public var margeAnticipationCm = 3.0
     public init() {}
 }

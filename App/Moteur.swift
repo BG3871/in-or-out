@@ -32,6 +32,8 @@ final class Moteur: ObservableObject {
     @Published var dureeFlash: Double {
         didSet { prefs.set(dureeFlash, forKey: "dureeFlash"); let d = dureeFlash; camera.fileAnalyse.async { self.dureeFlashFile = d } }
     }
+    /// Annonce rapide des fautes nettes quand la balle est bien vue (prise en compte au prochain calibrage).
+    @Published var annonceRapide: Bool { didSet { prefs.set(annonceRapide, forKey: "annonceRapide") } }
     @Published var ligne: LigneAxe?
     @Published var proche: CGPoint?        // en pixels du portrait 1080 × 1920 (calibrage de secours)
     @Published var lointain: CGPoint?
@@ -42,7 +44,10 @@ final class Moteur: ObservableObject {
 
     nonisolated(unsafe) let camera = Camera()
     let journal: Journal
-    let annonce = Annonce()
+    let annonce: Annonce
+    nonisolated private let sonnerie: LecteurRapide
+    /// Fautes annoncées en avance → entrée du journal, pour corriger si le verdict complet ne confirme pas.
+    private var entreesAnticipees: [(t: Double, id: UUID)] = []
     nonisolated(unsafe) private let extraits = Extraits()
 
     // état de la file d'analyse (accédé seulement depuis camera.fileAnalyse)
@@ -64,7 +69,11 @@ final class Moteur: ObservableObject {
 
     init(journal: Journal) {
         self.journal = journal
+        let s = LecteurRapide()
+        sonnerie = s
+        annonce = Annonce(rapide: s)
         let ud = UserDefaults.standard
+        annonceRapide = ud.object(forKey: "annonceRapide") as? Bool ?? true
         mode = Mode(rawValue: ud.string(forKey: "mode") ?? "") ?? .silencieux
         coteFaute = CoteFaute(rawValue: ud.string(forKey: "coteFaute") ?? "") ?? .droite
         let d = ud.double(forKey: "dureeFlash")
@@ -151,13 +160,16 @@ final class Moteur: ObservableObject {
         guard let lg = ligne else { return }
         camera.bloquerMiseAuPoint(true)
         let modeA = mode == .arbitre
+        var reglages = Reglages()
+        reglages.anticipation = annonceRapide
         debutSeance = Date()
+        entreesAnticipees = []
         compte = (0, 0, 0)
         dernierAppel = nil
         camera.fileAnalyse.async {
             self.detecteur = DetecteurBalle(zonePortrait: lg.zoneAnalyse(largeur: 1080, hauteur: 1920),
                                             orientation: .paysageVersPortrait, largeurBrute: 1920, hauteurBrute: 1080)
-            self.juge = JugeDirect(ligne: lg)
+            self.juge = JugeDirect(ligne: lg, reglages: reglages)
             self.t0 = nil; self.dernierNumero = -1; self.echecsVerif = 0
             self.modeArbitre = modeA
         }
@@ -263,11 +275,28 @@ final class Moteur: ObservableObject {
         demandesFond = 1
     }
 
-    nonisolated private func appel(_ a: Appel) {
-        if a.verdict == .faute && modeArbitre {
+    nonisolated private func appel(_ a0: Appel) {
+        var a = a0
+        // signal : une faute annoncée normalement, ou en avance (le verdict complet qui la confirme ne refait pas de signal)
+        let signal = a.verdict == .faute && (a.anticipation == nil || a.anticipation == .anticipee)
+        if signal && modeArbitre {
+            // le son d'abord, directement depuis la file d'analyse : c'est lui qui met le plus de temps à sortir
+            if !sonnerie.jouer() { Task { @MainActor in self.annonce.faute() } }   // secours : voix de l'iPhone
             camera.flash(duree: dureeFlashFile)
-            Task { @MainActor in self.annonce.faute() }
         }
+        if signal { a.latence = camera.maintenant() - a.t }
+
+        switch a.anticipation {
+        case .confirmee:
+            return
+        case .corrigee, .annulee:
+            // la faute annoncée en avance n'est pas confirmée : on corrige le journal (l'extrait est déjà gardé)
+            Task { @MainActor in self.corriger(a) }
+            return
+        default:
+            break
+        }
+
         let nom = "\(Int(Date().timeIntervalSince1970))_\(a.verdict.rawValue)"
         let garder = a.verdict != .bonne
         let tSeance = a.t - (t0 ?? a.t)
@@ -281,6 +310,10 @@ final class Moteur: ObservableObject {
             let e = Entree(date: Date(), source: "Direct", tVideo: tSeance, appel: a, extrait: garder ? nom + ".mov" : nil, annotation: nil)
             let id = e.id
             self.journal.ajouter(e)
+            if a.anticipation == .anticipee {
+                self.entreesAnticipees.append((a.t, id))
+                if self.entreesAnticipees.count > 20 { self.entreesAnticipees.removeFirst() }
+            }
             if garder {
                 self.extraits.garder(autour: a.t, nom: nom) { url in
                     if url == nil {
@@ -291,5 +324,22 @@ final class Moteur: ObservableObject {
                 }
             }
         }
+    }
+
+    private func corriger(_ a: Appel) {
+        guard let i = entreesAnticipees.firstIndex(where: { abs($0.t - a.t) < 0.05 }) else { return }
+        let id = entreesAnticipees.remove(at: i).id
+        guard var e = journal.entrees.first(where: { $0.id == id }) else { return }
+        var nouvel = a
+        nouvel.latence = e.appel.latence
+        e.appel = nouvel
+        journal.mettreAJour(e)
+        compte.fautes = max(0, compte.fautes - 1)
+        switch a.verdict {
+        case .bonne: compte.bonnes += 1
+        case .faute: compte.fautes += 1
+        case .douteuse: compte.douteuses += 1
+        }
+        if let d = dernierAppel, abs(d.t - a.t) < 0.05 { dernierAppel = nouvel }
     }
 }

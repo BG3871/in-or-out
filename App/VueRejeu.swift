@@ -138,12 +138,20 @@ final class Rejeu: ObservableObject {
             await MainActor.run {
                 switch r {
                 case .failure(let e): self.etape = .erreur(e.localizedDescription)
-                case .success(let appels):
+                case .success(let tous):
+                    // le journal garde le verdict complet ; on compte à part les fautes qui seraient parties en avance
+                    let appels = tous.filter { $0.anticipation != .anticipee && $0.anticipation != .annulee }
+                    let rapides = tous.filter { $0.anticipation == .anticipee }.count
+                    let contredites = tous.filter { $0.anticipation == .corrigee || $0.anticipation == .annulee }.count
                     for a in appels {
                         self.journal.ajouter(Entree(date: Date(), source: nom, tVideo: a.t, appel: a, extrait: nil, annotation: nil))
                     }
                     let f = appels.filter { $0.verdict == .faute }.count, b = appels.filter { $0.verdict == .bonne }.count
-                    self.etape = .fini("\(appels.count) rebonds de jeu jugés : \(b) bonnes, \(f) fautes, \(appels.count - b - f) douteuses. Détail dans le journal.")
+                    var bilan = "\(appels.count) rebonds de jeu jugés : \(b) bonnes, \(f) fautes, \(appels.count - b - f) douteuses."
+                    if rapides > 0 {
+                        bilan += " \(rapides) fautes auraient été annoncées en avance" + (contredites > 0 ? ", dont \(contredites) non confirmées." : ", toutes confirmées.")
+                    }
+                    self.etape = .fini(bilan + " Détail dans le journal.")
                 }
             }
         }

@@ -21,6 +21,8 @@ public final class Trajectoire {
     let id: Int
     /// Indices déjà examinés comme rebond possible.
     var prochainExamen = 2
+    /// Indices déjà examinés pour l'annonce rapide.
+    var prochainAnticipe = 2
     var dernierRebondImage: Int?
     init(id: Int, premier: Detection) { self.id = id; points = [premier] }
     var dernier: Detection { points[points.count - 1] }

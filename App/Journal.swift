@@ -51,13 +51,14 @@ final class Journal: ObservableObject {
     }
 
     func csv() -> URL {
-        var s = "date;source;instant_s;verdict;niveau;confiance;distance_cm;dehors_cm;marge_cm;extrapole_ms;annotation;extrait\n"
+        var s = "date;source;instant_s;verdict;niveau;confiance;distance_cm;dehors_cm;marge_cm;extrapole_ms;annonce;delai_signal_s;annotation;extrait\n"
         let f = ISO8601DateFormatter()
         for e in entrees.reversed() {
             let a = e.appel
             s += [f.string(from: e.date), e.source, String(format: "%.3f", e.tVideo), a.verdict.rawValue, a.niveau.rawValue,
                   a.confiance.rawValue, String(format: "%.1f", a.distanceCm), String(format: "%.1f", a.dehorsCm),
-                  String(format: "%.1f", a.margeCm), String(format: "%.0f", a.extrapoleMs), e.annotation?.rawValue ?? "",
+                  String(format: "%.1f", a.margeCm), String(format: "%.0f", a.extrapoleMs), a.anticipation?.rawValue ?? "normale",
+                  a.latence.map { String(format: "%.3f", $0) } ?? "", e.annotation?.rawValue ?? "",
                   e.extrait ?? ""].joined(separator: ";") + "\n"
         }
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("journal-juge-de-ligne.csv")
