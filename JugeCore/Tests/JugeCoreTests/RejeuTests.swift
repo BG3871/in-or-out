@@ -83,6 +83,28 @@ final class RejeuTests: XCTestCase {
         }
     }
 
+    /// Modèle d'empreinte (essai) : sur les deux vidéos, il ne change que la balle de 06:25.491
+    /// (centre à 2 cm à l'intérieur du bord, marge 2,3 cm), douteuse avant et bonne après, comme
+    /// l'a annotée Bruno. Tous les autres verdicts restent identiques.
+    func testModeleEmpreinte() throws {
+        var r = Reglages(); r.modeleEmpreinte = true
+        var changes: [Double] = []
+        for stem in ["IMG_1299", "IMG_1323"] {
+            let v = try video(stem)
+            let rebonds = AnalyseHorsLigne.rebonds(v.dets)
+            let avant = Classement.classer(rebonds, ligne: v.ligne).filter(\.jeu).compactMap(\.appel)
+            let apres = Classement.classer(rebonds, ligne: v.ligne, reglages: r).filter(\.jeu).compactMap(\.appel)
+            XCTAssertEqual(avant.count, apres.count)
+            for (a, b) in zip(avant, apres) where a.verdict != b.verdict {
+                changes.append(a.t)
+                XCTAssertEqual(a.verdict, .douteuse, "\(stem) \(a.t)")
+                XCTAssertEqual(b.verdict, .bonne, "\(stem) \(a.t)")
+            }
+        }
+        XCTAssertEqual(changes.count, 1)
+        if let t = changes.first { XCTAssertEqual(t, 385.491, accuracy: 0.05) }
+    }
+
     /// En direct, on doit annoncer exactement les mêmes rebonds de jeu que l'analyse complète.
     func testJugeDirectIdentiqueAuRejeu() throws {
         for stem in ["IMG_1299", "IMG_1323"] {

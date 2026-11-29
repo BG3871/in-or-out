@@ -79,9 +79,9 @@ public enum Classement {
         let conf: Confiance = m >= 8 ? .elevee : (m >= 5 ? .moyenne : .faible)
         let dehors = (ligne.coteFaute == .droite ? cx - c : a - cx) * k
         let verdict: Verdict
-        if dehors > max(uncCm, r.litigeCm) && conf != .faible {
+        if dehors > r.seuilFauteCm(marge: uncCm) && conf != .faible {
             verdict = .faute
-        } else if dehors <= -uncCm {
+        } else if dehors <= r.seuilBonneCm(marge: uncCm) {
             verdict = .bonne
         } else {
             verdict = .douteuse
@@ -227,7 +227,7 @@ public final class JugeDirect {
         if let pj = b.pixJaunes, pj < r.minPixJaunes { return nil }
         guard !anticipes.contains(where: { abs($0.t - b.t) < 0.05 }) else { return nil }
         guard var a = Classement.juger(b, ligne: ligne, reglages: r), a.verdict == .faute, a.confiance == .elevee,
-              a.dehorsCm >= max(a.margeCm, r.litigeCm) + r.margeAnticipationCm else { return nil }
+              a.dehorsCm >= r.seuilFauteCm(marge: a.margeCm) + r.margeAnticipationCm else { return nil }
         a.anticipation = .anticipee
         return a
     }
