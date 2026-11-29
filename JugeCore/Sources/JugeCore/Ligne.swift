@@ -56,5 +56,24 @@ public struct Reglages: Codable, Sendable {
     public var imagesAvantAnticipation = 8
     /// Marge de sécurité en plus pour l'annonce rapide (cm) : seules les fautes nettes partent en avance.
     public var margeAnticipationCm = 3.0
+    /// Modèle d'empreinte (essai, coupé par défaut). La position mesurée est le centre du contact,
+    /// mais la balle est bonne si une partie de son empreinte touche la ligne. Au lieu du plancher
+    /// fixe de 5 cm, on encadre la demi-largeur de l'empreinte entre un minimum et un maximum :
+    /// bonne si le centre est à moins de « minimum − marge » du bord extérieur, faute au-delà de
+    /// « maximum + marge ». La zone douteuse passe de [−marge, max(marge, 5 cm)] à
+    /// [min − marge, max + marge].
+    public var modeleEmpreinte = false
+    public var demiEmpreinteMinCm = 1.0
+    public var demiEmpreinteMaxCm = 2.5
     public init() {}
+
+    /// Distance au bord extérieur au-delà de laquelle une balle peut être annoncée faute.
+    public func seuilFauteCm(marge: Double) -> Double {
+        modeleEmpreinte ? demiEmpreinteMaxCm + marge : max(marge, litigeCm)
+    }
+
+    /// Distance au bord extérieur en deçà de laquelle la balle est bonne.
+    public func seuilBonneCm(marge: Double) -> Double {
+        modeleEmpreinte ? demiEmpreinteMinCm - marge : -marge
+    }
 }
